@@ -10,6 +10,7 @@
   "annonces_max_par_passage": 60,
   "duree_max_passage_s": 45,
   "pause_entre_requetes_s": [1, 2],
+  "recherches_en_parallele": 3,
   "recherches": [
     {
       "nom": "C.P. Company Shell-R",
