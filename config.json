@@ -2,13 +2,13 @@
   "ntfy_sujet": "",
   "ntfy_serveur": "https://ntfy.sh",
   "domaine": "www.vinted.fr",
-  "intervalle_minutes": 2,
+  "intervalle_minutes": 1,
   "score_minimum": 0,
   "resume_quotidien": true,
   "exclure_enfants": true,
   "annonces_par_recherche_en_test": 3,
   "annonces_max_par_passage": 60,
-  "duree_max_passage_s": 85,
+  "duree_max_passage_s": 45,
   "pause_entre_requetes_s": [1, 2],
   "recherches": [
     {
