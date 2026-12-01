@@ -23,6 +23,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 DOSSIER = os.path.dirname(os.path.abspath(__file__))
@@ -125,10 +126,13 @@ class Vinted:
             time.sleep(random.uniform(*self.pause))  # rythme d'un humain, pour rester discret
         return brut.decode("utf-8", "replace")
 
-    def get(self, chemin, json_attendu=False):
+    def preparer(self):
         if not self.prete:
             self._get("/", False)  # la page d'accueil donne les cookies de session
             self.prete = True
+
+    def get(self, chemin, json_attendu=False):
+        self.preparer()
         try:
             return self._get(chemin, json_attendu)
         except urllib.error.HTTPError as e:
@@ -631,6 +635,30 @@ def traiter(cfg, etat, v, a, art, notifs, stats):
             etat.setdefault("notifiees", {})[cle] = time.time()
 
 
+def lire_recherches(cfg, etat, v):
+    """Lit la page de chaque recherche, plusieurs à la fois pour gagner du temps.
+
+    Si Vinted a freiné récemment, on repasse à une page à la fois. Renvoie, dans l'ordre des
+    recherches, des couples (page, erreur).
+    """
+    n = int(cfg.get("recherches_en_parallele", 3))
+    if float(etat.get("ralenti", 1.0)) > 1.0:
+        n = 1
+    v.preparer()  # cookies de session pris une seule fois, avant de lire en parallèle
+
+    def lire(g):
+        try:
+            return v.get(url_recherche(g)), None
+        except Exception as e:
+            return None, e
+
+    debut = time.time()
+    with ThreadPoolExecutor(max_workers=max(1, n)) as pool:
+        pages = list(pool.map(lire, cfg["recherches"]))
+    log("%d recherches lues en %.0f s (%d à la fois)" % (len(pages), time.time() - debut, max(1, n)))
+    return pages
+
+
 def cycle(cfg, etat, v, test=False, notifs=True, budget_s=None):
     """Lit toutes les recherches, puis analyse les nouvelles annonces, les plus récentes d'abord.
 
@@ -645,9 +673,11 @@ def cycle(cfg, etat, v, test=False, notifs=True, budget_s=None):
     plafond = int(cfg.get("annonces_max_par_passage", 12))
     erreurs = 0
     a_faire, deja = [], set()
-    for g in cfg["recherches"]:
+    for g, (page, err) in zip(cfg["recherches"], lire_recherches(cfg, etat, v)):
         try:
-            annonces = lire_catalogue(v.get(url_recherche(g)), v.base)
+            if err:
+                raise err
+            annonces = lire_catalogue(page, v.base)
             nouvelles = [a for a in annonces if str(a["id"]) not in vus]
             lots = {}  # vendeurs qui postent plusieurs articles d'une marque à prix cassé
             for a in annonces:
