@@ -755,7 +755,7 @@ def charger_config(defaut=None):
 
 
 def passage_unique(cfg, etat, v):
-    """Un seul passage puis arrêt : c'est le mode utilisé par GitHub toutes les 2 minutes."""
+    """Un seul passage puis arrêt : c'est le mode utilisé par GitHub chaque minute."""
     debut = time.time()
     try:
         resume_quotidien(cfg, etat)
