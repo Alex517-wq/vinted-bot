@@ -21,10 +21,10 @@ jobs:
     env:
       TZ: Europe/Paris
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Récupérer la mémoire du bot
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: etat.json
           key: etat-${{ github.run_id }}
@@ -39,7 +39,7 @@ jobs:
 
       - name: Sauver la mémoire du bot
         if: always() && hashFiles('etat.json') != ''
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: etat.json
           key: etat-${{ github.run_id }}
