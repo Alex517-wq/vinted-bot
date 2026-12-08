@@ -12,6 +12,7 @@ Il n'achète rien et ne se connecte à aucun compte.
   python3 vinted_bot.py --une-fois      un seul passage puis arrêt (mode GitHub)
 """
 import gzip
+import html
 import http.cookiejar
 import json
 import os
@@ -462,6 +463,83 @@ def analyser(a, d, u, regle, etat):
 # ------------------------------------------------------------------ notifications
 
 def ntfy(cfg, titre, message, clic=None, image=None, priorite=3):
+    """Envoie la notification sur chaque canal actif : Telegram, puis ntfy. Vrai si au moins un a marché."""
+    ok = False
+    if cfg.get("telegram_token") and cfg.get("telegram_chat"):
+        ok = envoyer_telegram(cfg, titre, message, clic, image, priorite) or ok
+    if cfg.get("ntfy_sujet") and cfg.get("ntfy_actif", True):
+        ok = envoyer_ntfy(cfg, titre, message, clic, image, priorite) or ok
+    return ok
+
+
+def telegram_api(cfg, methode, donnees):
+    req = urllib.request.Request("https://api.telegram.org/bot%s/%s" % (cfg["telegram_token"], methode),
+                                 data=json.dumps(donnees).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def envoyer_telegram(cfg, titre, message, clic=None, image=None, priorite=3):
+    """Photo + texte + bouton « Ouvrir l'annonce ». Sous la note « fiable », le message arrive sans son."""
+    texte = "<b>%s</b>\n%s" % (html.escape(titre), html.escape(message))
+    base = {"chat_id": cfg["telegram_chat"], "parse_mode": "HTML",
+            "disable_notification": priorite < int(cfg.get("telegram_son_a_partir_de", 4))}
+    if clic:
+        base["reply_markup"] = {"inline_keyboard": [[{"text": "Ouvrir l'annonce", "url": clic}]]}
+    essais = []
+    if image and len(texte) <= 1024:
+        essais.append(("sendPhoto", dict(base, photo=image, caption=texte)))
+    essais.append(("sendMessage", dict(base, text=texte[:4096], link_preview_options={"is_disabled": True})))
+    for methode, donnees in essais:  # si Telegram n'arrive pas à charger la photo, on renvoie sans photo
+        for tentative in (1, 2):
+            try:
+                if telegram_api(cfg, methode, donnees).get("ok"):
+                    time.sleep(0.3)  # Telegram : environ un message par seconde et par conversation
+                    return True
+                break
+            except urllib.error.HTTPError as e:
+                try:
+                    corps = json.loads(e.read().decode("utf-8"))
+                except Exception:
+                    corps = {}
+                attente = (corps.get("parameters") or {}).get("retry_after")
+                if e.code == 429 and attente and attente <= 15 and tentative == 1:
+                    time.sleep(attente)
+                    continue
+                log("    Telegram %s refusé : HTTP %d %s" % (methode, e.code, corps.get("description", "")))
+                break
+            except Exception as e:
+                log("    Telegram injoignable : %s" % e.__class__.__name__)
+                break
+    return False
+
+
+def preparer_telegram(cfg, etat):
+    """Trouve tout seul la conversation Telegram : il suffit d'avoir écrit au bot (bouton « Démarrer »)."""
+    if not cfg.get("telegram_token") or cfg.get("telegram_chat"):
+        return
+    if etat.get("telegram_chat"):
+        cfg["telegram_chat"] = etat["telegram_chat"]
+        return
+    try:
+        r = telegram_api(cfg, "getUpdates", {"limit": 100, "allowed_updates": ["message"]})
+    except Exception as e:
+        log("Telegram : impossible de lire les messages du bot (%s)" % e.__class__.__name__)
+        return
+    for maj in reversed(r.get("result", [])):
+        chat = (maj.get("message") or {}).get("chat") or {}
+        if chat.get("id") and chat.get("type") == "private":
+            etat["telegram_chat"] = cfg["telegram_chat"] = chat["id"]
+            log("Telegram : conversation trouvée, les annonces arrivent maintenant dans Telegram")
+            envoyer_telegram(cfg, "✅ Bot Vinted connecté",
+                             "Les annonces arriveront ici. Celles notées « fiable » sonnent, les autres "
+                             "arrivent en silence.", priorite=4)
+            return
+    log("Telegram : en attente, ouvre ton bot dans Telegram et appuie sur « Démarrer »")
+
+
+def envoyer_ntfy(cfg, titre, message, clic=None, image=None, priorite=3):
     corps = {"topic": cfg["ntfy_sujet"], "title": titre, "message": message, "priority": priorite}
     if clic:
         corps["click"] = clic
@@ -781,6 +859,9 @@ def charger_config(defaut=None):
     if cfg is not None:
         # sur GitHub, le nom du sujet ntfy est rangé dans un secret plutôt que dans config.json
         cfg["ntfy_sujet"] = os.environ.get("NTFY_SUJET") or cfg.get("ntfy_sujet", "")
+        # pareil pour Telegram : la clé du bot est un secret GitHub, jamais écrite dans le dépôt
+        cfg["telegram_token"] = os.environ.get("TELEGRAM_TOKEN") or cfg.get("telegram_token", "")
+        cfg["telegram_chat"] = os.environ.get("TELEGRAM_CHAT") or cfg.get("telegram_chat", "")
     return cfg
 
 
@@ -804,7 +885,7 @@ def passage_unique(cfg, etat, v):
         if etat["echecs"] >= 6 and not etat.get("alerte_envoyee"):
             ntfy(cfg, "⚠️ Bot Vinted bloqué",
                  "Ça fait %d passages qu'il n'arrive pas à lire Vinted. Il réessaie tout seul." % etat["echecs"],
-                 priorite=3)
+                 priorite=4)
             etat["alerte_envoyee"] = True
     log("Passage : %d pages lues en %.0f s (pause %.1f-%.1f s)"
         % (v.nb_requetes, time.time() - debut, v.pause[0], v.pause[1]))
@@ -818,16 +899,18 @@ def main():
     if not cfg:
         print("config.json introuvable ou mal écrit (une virgule en trop ou en moins ?)")
         sys.exit(1)
-    if not cfg["ntfy_sujet"]:
-        print("Aucun sujet ntfy : remplis ntfy_sujet dans config.json (ou le secret NTFY_SUJET sur GitHub).")
+    if not cfg["ntfy_sujet"] and not cfg["telegram_token"]:
+        print("Aucun canal de notification : renseigne le secret TELEGRAM_TOKEN (ou NTFY_SUJET) sur GitHub.")
         sys.exit(1)
+    etat = lire_json(F_ETAT, {})
+    preparer_telegram(cfg, etat)
     if "--notif-test" in args:
         ok = ntfy(cfg, "✅ Test du bot Vinted",
                   "Si tu lis ça, les notifications arrivent bien sur ton téléphone.",
                   clic="https://www.vinted.fr", priorite=4)
         print("Notification envoyée." if ok else "Échec de l'envoi de la notification.")
+        ecrire_json(F_ETAT, etat)
         return
-    etat = lire_json(F_ETAT, {})
     v = Vinted(cfg.get("domaine", "www.vinted.fr"), pause_requetes(cfg, etat))
     if "--test" in args:
         cycle(cfg, etat, v, test=True, notifs="--notif" in args)
