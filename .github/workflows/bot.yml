@@ -35,6 +35,8 @@ jobs:
         continue-on-error: true
         env:
           NTFY_SUJET: ${{ secrets.NTFY_SUJET }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT: ${{ secrets.TELEGRAM_CHAT }}
         run: python3 vinted_bot.py --une-fois
 
       - name: Sauver la mémoire du bot
